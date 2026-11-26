@@ -1,5 +1,5 @@
 // 테스트하기 경량 실행기 자동 배포
-// H-CodeLab_TestRun 의 main 이 바뀌면(3분마다 확인) 이미지 2개를 빌드하고 testrun-service·testrun-runner 컨테이너만 교체한다.
+// H-CodeLab_TestRun 의 main 이 바뀌면(3분마다 확인) 이미지 2개를 빌드하고 testrun-service·testrun-runner-1~4 컨테이너만 교체한다.
 // 5분 안에 둘 다 healthy 가 안 되면 직전 이미지로 자동으로 되돌린다.
 // 러너가 재시작되는 동안 진행 중인 테스트하기는 오류로 끝날 수 있고, 새 요청은 DOMjudge 경로로 넘어간다.
 pipeline {
@@ -39,7 +39,7 @@ pipeline {
         }
         stage('Deploy') {
             steps {
-                sh 'cd $DEPLOY_DIR && docker compose up -d --no-deps testrun-service testrun-runner'
+                sh 'cd $DEPLOY_DIR && docker compose up -d --no-deps testrun-service testrun-runner-1 testrun-runner-2 testrun-runner-3 testrun-runner-4'
             }
         }
         stage('Health check') {
@@ -49,13 +49,14 @@ pipeline {
                     cd $DEPLOY_DIR
                     for i in $(seq 1 60); do
                       service=$(docker inspect --format "{{.State.Health.Status}}" $(docker compose ps -q testrun-service))
-                      runner=$(docker inspect --format "{{.State.Health.Status}}" $(docker compose ps -q testrun-runner))
-                      echo "testrun-service: $service, testrun-runner: $runner"
-                      [ "$service" = "healthy" ] && [ "$runner" = "healthy" ] && exit 0
+                      # 실행기 4개가 모두 healthy 여야 한다
+                      runners=$(docker inspect --format "{{.State.Health.Status}}" $(docker compose ps -q testrun-runner-1 testrun-runner-2 testrun-runner-3 testrun-runner-4) | grep -c '^healthy$' || true)
+                      echo "testrun-service: $service, testrun-runner healthy: $runners/4"
+                      [ "$service" = "healthy" ] && [ "$runners" = "4" ] && exit 0
                       sleep 5
                     done
                     echo "5분 안에 healthy 가 되지 않았습니다. 로그:"
-                    docker compose logs --tail 100 testrun-service testrun-runner
+                    docker compose logs --tail 100 testrun-service testrun-runner-1 testrun-runner-2 testrun-runner-3 testrun-runner-4
                     exit 1
                 '''
             }
@@ -72,7 +73,7 @@ pipeline {
                     sh 'docker tag $PREV_RUNNER_IMAGE $RUNNER_IMAGE:latest'
                 }
                 if (env.PREV_SERVICE_IMAGE && env.PREV_RUNNER_IMAGE) {
-                    sh 'cd $DEPLOY_DIR && docker compose up -d --no-deps testrun-service testrun-runner'
+                    sh 'cd $DEPLOY_DIR && docker compose up -d --no-deps testrun-service testrun-runner-1 testrun-runner-2 testrun-runner-3 testrun-runner-4'
                     echo '배포 실패: 직전 버전으로 되돌렸습니다.'
                 }
             }

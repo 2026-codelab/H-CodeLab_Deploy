@@ -22,6 +22,33 @@ x-judgehost-env: &judgehost-env
   JUDGEDAEMON_PASSWORD: ${JUDGEDAEMON_PASSWORD:-not-set-yet}
   CONTAINER_TIMEZONE: Asia/Seoul
 
+# 테스트하기 실행기(testrun-runner) 공통 설정. 개수를 늘릴 때는 아래 services 의 testrun-runner-N 블록을 복사하고
+# RUNNER_ID·hostname·RUNNER_RUNUSER_BASE·RUNNER_CPUS·캐시 볼륨을 컨테이너마다 다르게 준다.
+x-testrun-runner: &testrun-runner
+  image: hcl-testrun-runner:latest
+  restart: unless-stopped
+  privileged: true
+  cgroup: host
+  depends_on:
+    domserver:
+      condition: service_healthy
+    redis:
+      condition: service_started
+  networks: [hcl-net]
+
+x-testrun-runner-env: &testrun-runner-env
+  RUNNER_SLOTS: ${RUNNER_SLOTS}                    # 컨테이너 하나의 슬롯 수
+  RUNNER_JUDGE_MODE: direct
+  REDIS_HOST: redis
+  REDIS_PORT: "6379"
+  REDIS_PASSWORD: ${REDIS_PASSWORD}
+  DOMSERVER_BASEURL: http://domserver/domjudge/   # domserver WEBAPP_BASEURL 과 맞춘다
+  DOMSERVER_USER: ${DOMJUDGE_API_USER}
+  DOMSERVER_PASSWORD: ${DOMJUDGE_API_PASSWORD}
+  HCL_INTERNAL_BASEURL: http://backend:8080/
+  HCL_INTERNAL_TOKEN: ${TESTRUN_INTERNAL_TOKEN}
+  CONTAINER_TIMEZONE: Asia/Seoul
+
 services:
   # ---------- 화면 + 리버스 프록시 ----------
   # 서버에 직접 설치한 nginx(80/443, HTTPS)가 이 포트로 넘겨준다. 서버 밖에서는 직접 접속할 수 없다.
@@ -157,7 +184,7 @@ services:
   # judgehost: DAEMON_ID = 이 judgehost가 혼자 쓰는 CPU 코어 번호 (SYSTEM_CPUS 와 겹치면 안 됨)
   #            RUN_USER_UID_GID = 62860 + DAEMON_ID
   # 153 서버(소켓 0 = CPU 0-7, 짝 16-23): 물리 코어 2~5 에 하나씩 (4개). 하이퍼스레드 짝(18~21)은 비워 두어 채점 시간을 안정시킨다.
-  # 코어 6·7 은 테스트하기 실행기(RUNNER_CPUS), 0-1·16-17 은 SYSTEM_CPUS 가 쓴다.
+  # 코어 6·7 과 짝 스레드 18~23 은 테스트하기 실행기(RUNNER_CPUS_1~4), 0-1·16-17 은 SYSTEM_CPUS 가 쓴다.
   judgehost-1:
     <<: *judgehost
     hostname: judgehost-1
@@ -212,37 +239,61 @@ services:
         condition: service_started
     networks: [hcl-net]
 
-  # RUNNER_CPUS: 슬롯마다 혼자 쓰는 CPU 코어. judgehost(2-5)·SYSTEM_CPUS 와 겹치면 안 되고 (153 서버: 6,7), 개수는 RUNNER_SLOTS 와 맞춘다.
-  # judgehost 처럼 컨테이너에 cpuset 을 걸지 않고, 학생 코드만 runguard 가 해당 코어에 고정한다.
-  testrun-runner:
-    image: hcl-testrun-runner:latest
-    restart: unless-stopped
+  # 실행기는 컨테이너 여러 개가 Redis 대기열 하나에서 작업을 나눠 가져간다 (비어 있는 슬롯이 하나씩 꺼내 감).
+  # 컨테이너마다 반드시 달라야 하는 값:
+  #   RUNNER_ID           Redis 소비자 이름 (runner-N-슬롯번호)
+  #   RUNNER_RUNUSER_BASE 실행 계정 UID = 63000 + 이 값 + 슬롯번호. 겹치면 runguard 가 다른 컨테이너의 학생 프로세스를 종료할 수 있다
+  #   RUNNER_CPUS_N       슬롯마다 혼자 쓰는 CPU (개수는 RUNNER_SLOTS 와 맞춘다). judgehost·SYSTEM_CPUS 와 겹치면 안 된다
+  #   캐시 볼륨           같은 문제를 동시에 처음 받으면 저장이 충돌하므로 컨테이너마다 따로 둔다
+  # judgehost 처럼 컨테이너에 cpuset 을 걸지 않고, 학생 코드만 runguard 가 해당 CPU 에 고정한다.
+  # 153 서버(소켓 0만 사용): 6,7 / 22,23 / 18,19 / 20,21. 18~23 은 judgehost(2-5)·실행기(6,7) 코어의 짝 스레드라 몰리면 서로 조금 느려질 수 있다.
+  testrun-runner-1:
+    <<: *testrun-runner
     hostname: testrun-runner-1
-    privileged: true
-    cgroup: host
     environment:
+      <<: *testrun-runner-env
       RUNNER_ID: runner-1
-      RUNNER_SLOTS: ${RUNNER_SLOTS}
-      RUNNER_CPUS: ${RUNNER_CPUS}
-      RUNNER_JUDGE_MODE: direct
-      REDIS_HOST: redis
-      REDIS_PORT: "6379"
-      REDIS_PASSWORD: ${REDIS_PASSWORD}
-      DOMSERVER_BASEURL: http://domserver/domjudge/   # domserver WEBAPP_BASEURL 과 맞춘다
-      DOMSERVER_USER: ${DOMJUDGE_API_USER}
-      DOMSERVER_PASSWORD: ${DOMJUDGE_API_PASSWORD}
-      HCL_INTERNAL_BASEURL: http://backend:8080/
-      HCL_INTERNAL_TOKEN: ${TESTRUN_INTERNAL_TOKEN}
-      CONTAINER_TIMEZONE: Asia/Seoul
+      RUNNER_RUNUSER_BASE: "101"
+      RUNNER_CPUS: ${RUNNER_CPUS_1}
     volumes:
       - /sys/fs/cgroup:/sys/fs/cgroup
-      - testrun_testcases:/opt/domjudge/judgehost/judgings/testrun/testcases   # 테스트케이스 캐시 (재빌드해도 유지)
-    depends_on:
-      domserver:
-        condition: service_healthy
-      redis:
-        condition: service_started
-    networks: [hcl-net]
+      - testrun_testcases_1:/opt/domjudge/judgehost/judgings/testrun/testcases   # 테스트케이스 캐시 (재빌드해도 유지)
+
+  testrun-runner-2:
+    <<: *testrun-runner
+    hostname: testrun-runner-2
+    environment:
+      <<: *testrun-runner-env
+      RUNNER_ID: runner-2
+      RUNNER_RUNUSER_BASE: "111"
+      RUNNER_CPUS: ${RUNNER_CPUS_2}
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup
+      - testrun_testcases_2:/opt/domjudge/judgehost/judgings/testrun/testcases   # 테스트케이스 캐시 (재빌드해도 유지)
+
+  testrun-runner-3:
+    <<: *testrun-runner
+    hostname: testrun-runner-3
+    environment:
+      <<: *testrun-runner-env
+      RUNNER_ID: runner-3
+      RUNNER_RUNUSER_BASE: "121"
+      RUNNER_CPUS: ${RUNNER_CPUS_3}
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup
+      - testrun_testcases_3:/opt/domjudge/judgehost/judgings/testrun/testcases   # 테스트케이스 캐시 (재빌드해도 유지)
+
+  testrun-runner-4:
+    <<: *testrun-runner
+    hostname: testrun-runner-4
+    environment:
+      <<: *testrun-runner-env
+      RUNNER_ID: runner-4
+      RUNNER_RUNUSER_BASE: "131"
+      RUNNER_CPUS: ${RUNNER_CPUS_4}
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup
+      - testrun_testcases_4:/opt/domjudge/judgehost/judgings/testrun/testcases   # 테스트케이스 캐시 (재빌드해도 유지)
 
 volumes:
   web_db_data:
@@ -250,7 +301,10 @@ volumes:
   redis_data:
   domserver_etc:
   backend_logs:
-  testrun_testcases:
+  testrun_testcases_1:
+  testrun_testcases_2:
+  testrun_testcases_3:
+  testrun_testcases_4:
 
 networks:
   hcl-net:
