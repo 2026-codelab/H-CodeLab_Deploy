@@ -58,13 +58,19 @@ DOMJUDGE_API_USER=admin
 DOMJUDGE_API_PASSWORD=
 
 # ===== 테스트하기 실행기 =====
-# RUNNER_CPUS 는 153 서버 기준 값이다. 다른 서버면 직접 고친다 (형식 설명은 .env.example 참고)
+# RUNNER_CPUS_1~8 은 153 서버 기준 값이다. 다른 서버면 직접 고친다 (형식 설명은 .env.example 참고)
 TESTRUN_EXECUTOR=runner
 TESTRUN_DB_PASSWORD=$(rand 24)
 TESTRUN_SERVICE_TOKEN=$(rand 32)
 TESTRUN_INTERNAL_TOKEN=$(rand 32)
-RUNNER_SLOTS=2
-RUNNER_CPUS=6,7
+RUNNER_CPUS_1=6
+RUNNER_CPUS_2=7
+RUNNER_CPUS_3=18
+RUNNER_CPUS_4=19
+RUNNER_CPUS_5=20
+RUNNER_CPUS_6=21
+RUNNER_CPUS_7=22
+RUNNER_CPUS_8=23
 EOF
 
 # Jenkins 컨테이너(docker 그룹)도 읽을 수 있게 한다
